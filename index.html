@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Magic Earth 🌍</title>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;font-family:'Courier New',monospace}
+
+/* ── layers ── */
+#video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);z-index:0}
+#three-canvas{position:fixed;inset:0;width:100%;height:100%;z-index:5;pointer-events:none}
+#hand-canvas{position:fixed;inset:0;width:100%;height:100%;z-index:10;pointer-events:none}
+
+/* ── HUD ── */
+#hud{position:fixed;inset:0;z-index:20;pointer-events:none}
+
+.panel{
+  position:absolute;
+  background:rgba(0,0,0,.68);
+  border:1px solid rgba(255,255,255,.1);
+  border-radius:14px;padding:14px 18px;
+  backdrop-filter:blur(18px);
+  font-size:11px;color:#ccc;
+}
+
+/* gesture panel */
+#g-panel{top:20px;right:20px;min-width:200px}
+.g-row{display:flex;align-items:center;gap:9px;padding:5px 6px;border-radius:8px;
+  opacity:.3;transition:opacity .2s,background .2s,transform .2s;letter-spacing:.5px}
+.g-row.active{opacity:1;transform:translateX(3px);background:rgba(255,255,255,.07)}
+.g-icon{font-size:17px}
+.g-label{font-weight:700;letter-spacing:1px}
+.g-row[data-g=grab] .g-label{color:#818cf8}
+.g-row[data-g=zoom-in] .g-label,.g-row[data-g=zoom-out] .g-label{color:#34d399}
+.g-row[data-g=idle] .g-label{color:#6b7280}
+
+/* lat/lon & ISS */
+#info-panel{bottom:24px;left:24px}
+.info-row{display:flex;gap:8px;margin-bottom:4px;align-items:center;color:#94a3b8}
+.info-row:last-child{margin-bottom:0}
+.info-label{font-size:9px;letter-spacing:2px;color:#475569;text-transform:uppercase;min-width:32px}
+.info-val{color:#e2e8f0;font-size:12px;font-variant-numeric:tabular-nums}
+.iss-dot{width:7px;height:7px;border-radius:50%;background:#22d3ee;
+  box-shadow:0 0 6px #22d3ee;display:inline-block;margin-right:4px;animation:issGlow 1.4s ease-in-out infinite}
+@keyframes issGlow{0%,100%{opacity:1}50%{opacity:.4}}
+
+/* zoom bar */
+#zoom-bar{top:50%;right:20px;transform:translateY(-50%);width:36px;padding:14px 10px}
+#zoom-track{width:4px;height:120px;background:rgba(255,255,255,.1);border-radius:2px;margin:0 auto;position:relative}
+#zoom-fill{position:absolute;bottom:0;width:100%;background:linear-gradient(0deg,#818cf8,#34d399);border-radius:2px;transition:height .3s}
+
+/* active gesture banner */
+#banner{
+  position:absolute;bottom:28px;left:50%;transform:translateX(-50%);
+  padding:7px 20px;border-radius:30px;
+  background:rgba(0,0,0,.6);border:1px solid rgba(255,255,255,.1);
+  font-size:10px;letter-spacing:3px;color:#fff;text-transform:uppercase;
+  opacity:0;transition:opacity .25s;pointer-events:none;
+}
+#banner.show{opacity:1}
+
+/* loading screen */
+#loading{
+  position:fixed;inset:0;z-index:100;background:#000;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  transition:opacity .8s;
+}
+#loading h1{
+  font-size:clamp(2rem,7vw,4rem);
+  background:linear-gradient(90deg,#6366f1,#818cf8,#34d399,#06b6d4);
+  background-size:300%;
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+  background-clip:text;animation:hueShift 4s linear infinite;
+  margin-bottom:8px;
+}
+@keyframes hueShift{from{background-position:0%}to{background-position:300%}}
+#loading p{color:#4b5563;font-size:.8rem;letter-spacing:3px;margin-bottom:28px}
+.bar{width:220px;height:2px;background:rgba(255,255,255,.08);border-radius:1px;overflow:hidden}
+.bar-fill{height:100%;background:linear-gradient(90deg,#6366f1,#34d399);width:0;animation:barFill 4s ease forwards;border-radius:1px}
+@keyframes barFill{to{width:100%}}
+.tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:28px;max-width:300px}
+.tip{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:10px;
+  padding:10px;font-size:10px;color:#4b5563;display:flex;align-items:center;gap:7px}
+.tip-icon{font-size:15px}
+</style>
+</head>
+<body>
+
+<div id="loading">
+  <h1>🌍 Magic Earth</h1>
+  <p>LOADING · HAND TRACKING · TEXTURES</p>
+  <div class="bar"><div class="bar-fill"></div></div>
+  <div class="tip-grid">
+    <div class="tip"><span class="tip-icon">🤏</span>Pinch &amp; drag to rotate</div>
+    <div class="tip"><span class="tip-icon">👆👆</span>Two fingers to zoom</div>
+    <div class="tip"><span class="tip-icon">🖐</span>Open palm to release</div>
+    <div class="tip"><span class="tip-icon">🛸</span>Live ISS tracking</div>
+  </div>
+</div>
+
+<video id="video" playsinline muted autoplay></video>
+<canvas id="three-canvas"></canvas>
+<canvas id="hand-canvas"></canvas>
+
+<div id="hud">
+  <!-- Gesture panel -->
+  <div class="panel" id="g-panel">
+    <div style="font-size:8px;letter-spacing:3px;color:#374151;margin-bottom:10px">GESTURES</div>
+    <div class="g-row" data-g="grab">  <span class="g-icon">🤏</span><span class="g-label">GRAB &amp; ROTATE</span></div>
+    <div class="g-row" data-g="zoom-in"> <span class="g-icon">✌️↔</span><span class="g-label">ZOOM IN</span></div>
+    <div class="g-row" data-g="zoom-out"><span class="g-icon">✌️↔</span><span class="g-label">ZOOM OUT</span></div>
+    <div class="g-row" data-g="idle">  <span class="g-icon">🖐</span><span class="g-label">OPEN PALM</span></div>
+  </div>
+
+  <!-- Zoom bar -->
+  <div class="panel" id="zoom-bar">
+    <div id="zoom-track"><div id="zoom-fill" style="height:50%"></div></div>
+  </div>
+
+  <!-- Info panel -->
+  <div class="panel" id="info-panel">
+    <div class="info-row">
+      <span class="info-label">LAT</span><span class="info-val" id="lat-val">—</span>
+    </div>
+    <div class="info-row">
+      <span class="info-label">LON</span><span class="info-val" id="lon-val">—</span>
+    </div>
+    <div class="info-row" style="margin-top:8px;border-top:1px solid rgba(255,255,255,.06);padding-top:8px">
+      <span class="iss-dot"></span>
+      <span class="info-label">ISS</span>
+      <span class="info-val" id="iss-val">fetching…</span>
+    </div>
+  </div>
+
+  <div id="banner"></div>
+</div>
+
+<script>
+/* ══════════════════════════════════════════════════
+   CONSTANTS
+══════════════════════════════════════════════════ */
+const R_EARTH = 1.5, R_CLOUD = 1.52, R_ATMO = 1.72;
+const ZOOM_MIN = 2.4, ZOOM_MAX = 9.0, ZOOM_INIT = 4.8;
+const CDN = 'https://cdn.jsdelivr.net/npm/three-globe@2.30.0/example/img';
+
+/* ══════════════════════════════════════════════════
+   CANVAS / RENDERER SETUP
+══════════════════════════════════════════════════ */
+const threeCanvas = document.getElementById('three-canvas');
+const handCanvas  = document.getElementById('hand-canvas');
+const hctx = handCanvas.getContext('2d');
+
+let W = innerWidth, H = innerHeight;
+function onResize() {
+  W = innerWidth; H = innerHeight;
+  threeCanvas.width = handCanvas.width = W;
+  threeCanvas.height = handCanvas.height = H;
+  camera.aspect = W / H;
+  camera.updateProjectionMatrix();
+  renderer.setSize(W, H);
+}
+window.addEventListener('resize', onResize);
+onResize();
+
+/* ══════════════════════════════════════════════════
+   THREE.JS SCENE
+══════════════════════════════════════════════════ */
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, W / H, 0.01, 2000);
+camera.position.z = ZOOM_INIT;
+
+const renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, alpha: true, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(W, H);
+renderer.setClearColor(0x000000, 0);
+
+/* ══════════════════════════════════════════════════
+   EARTH GROUP (rotates with gestures)
+══════════════════════════════════════════════════ */
+const earthGroup = new THREE.Group();
+scene.add(earthGroup);
+
+// Initial Y rotation so correct longitude faces the camera based on UTC time
+const nowD = new Date();
+const utcH = nowD.getUTCHours() + nowD.getUTCMinutes() / 60;
+earthGroup.rotation.y = (utcH / 24) * Math.PI * 2 + Math.PI;
+
+/* ══════════════════════════════════════════════════
+   SUN DIRECTION (world space, fixed)
+══════════════════════════════════════════════════ */
+function calcSunDir() {
+  const d = new Date();
+  const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+  const decl = -23.45 * Math.cos(2 * Math.PI / 365 * (doy + 10)) * Math.PI / 180;
+  return new THREE.Vector3(1, Math.sin(decl), 0).normalize();
+}
+const SUN_DIR = calcSunDir();
+
+/* ══════════════════════════════════════════════════
+   SHADERS
+══════════════════════════════════════════════════ */
+const EARTH_VERT = `
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  void main() {
+    vUv = uv;
+    vWorldNormal = normalize((modelMatrix * vec4(normal, 0.0)).xyz);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }`;
+
+const EARTH_FRAG = `
+  uniform sampler2D dayMap;
+  uniform sampler2D nightMap;
+  uniform vec3      sunDir;
+  uniform float     grabGlow;
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  void main() {
+    float d   = dot(vWorldNormal, normalize(sunDir));
+    float mix_f = smoothstep(-0.18, 0.18, d);
+    vec4 day   = texture2D(dayMap,   vUv);
+    vec4 night = texture2D(nightMap, vUv) * 1.8;
+    vec4 base  = mix(night * 0.75, day, mix_f);
+    // neon grab glow tint on the lit edge
+    float edge = (1.0 - abs(d)) * mix_f * grabGlow;
+    base.rgb  += vec3(0.2, 0.2, 0.8) * edge * 0.6;
+    gl_FragColor = base;
+  }`;
+
+const ATMO_VERT = `
+  varying vec3 vN;
+  varying vec3 vV;
+  void main() {
+    vN = normalize(normalMatrix * normal);
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vV = normalize(-mv.xyz);
+    gl_Position = projectionMatrix * mv;
+  }`;
+
+const ATMO_FRAG = `
+  uniform vec3  glowCol;
+  uniform float grabGlow;
+  varying vec3 vN;
+  varying vec3 vV;
+  void main() {
+    float rim = 1.0 - max(dot(vN, vV), 0.0);
+    rim = pow(rim, 2.5);
+    vec3 col = mix(glowCol, vec3(0.5, 0.5, 1.0), grabGlow * 0.6);
+    gl_FragColor = vec4(col, rim * (0.8 + grabGlow * 0.4));
+  }`;
+
+/* ══════════════════════════════════════════════════
+   TEXTURES
+══════════════════════════════════════════════════ */
+const loader = new THREE.TextureLoader();
+loader.crossOrigin = 'anonymous';
+
+// Load textures – Earth shader material created after load
+let earthMat, texLoaded = 0;
+function onTexLoad() {
+  texLoaded++;
+  if (texLoaded === 3) buildEarth();
+}
+
+const dayTex   = loader.load(`${CDN}/earth-blue-marble.jpg`,  onTexLoad);
+const nightTex = loader.load(`${CDN}/earth-night.jpg`,        onTexLoad);
+const cloudTex = loader.load(`${CDN}/earth-clouds.png`,       onTexLoad, undefined, () => { texLoaded++; if (texLoaded===3) buildEarth(); });
+
+/* ══════════════════════════════════════════════════
+   BUILD EARTH (called after textures load)
+══════════════════════════════════════════════════ */
+let grabGlowVal = 0;
+
+function buildEarth() {
+  // ── Earth ──
+  earthMat = new THREE.ShaderMaterial({
+    uniforms: {
+      dayMap:   { value: dayTex   },
+      nightMap: { value: nightTex },
+      sunDir:   { value: SUN_DIR  },
+      grabGlow: { value: 0        },
+    },
+    vertexShader:   EARTH_VERT,
+    fragmentShader: EARTH_FRAG,
+  });
+  const earthMesh = new THREE.Mesh(new THREE.SphereGeometry(R_EARTH, 64, 64), earthMat);
+  earthGroup.add(earthMesh);
+
+  // ── Clouds ──
+  const cloudMat = new THREE.MeshPhongMaterial({
+    map: cloudTex, transparent: true, opacity: 0.3, depthWrite: false,
+  });
+  const cloudMesh = new THREE.Mesh(new THREE.SphereGeometry(R_CLOUD, 48, 48), cloudMat);
+  earthGroup.add(cloudMesh);
+
+  // Slow cloud rotation (in animation loop, just rotate cloudMesh)
+  window._cloudMesh = cloudMesh;
+
+  // ── Light ──
+  scene.add(new THREE.AmbientLight(0x111133, 0.6));
+  const sunLight = new THREE.DirectionalLight(0xfff8e7, 1.3);
+  sunLight.position.copy(SUN_DIR).multiplyScalar(100);
+  scene.add(sunLight);
+
+  // ── Atmosphere ──
+  const atmoMat = new THREE.ShaderMaterial({
+    uniforms: {
+      glowCol:  { value: new THREE.Color(0.25, 0.55, 1.0) },
+      grabGlow: { value: 0 },
+    },
+    vertexShader:   ATMO_VERT,
+    fragmentShader: ATMO_FRAG,
+    side:        THREE.FrontSide,
+    transparent: true,
+    depthWrite:  false,
+    blending:    THREE.AdditiveBlending,
+  });
+  const atmoMesh = new THREE.Mesh(new THREE.SphereGeometry(R_ATMO, 48, 48), atmoMat);
+  scene.add(atmoMesh);
+  window._atmoMat = atmoMat;
+
+  buildStars();
+  buildGrabRing();
+  buildISSMarker();
+  loadBorders();
+  fetchISS();
+}
+
+/* ══════════════════════════════════════════════════
+   STARS
+══════════════════════════════════════════════════ */
+function buildStars() {
+  const N = 9000;
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const theta = Math.acos(2 * Math.random() - 1);
+    const phi   = 2 * Math.PI * Math.random();
+    const r     = 300 + Math.random() * 400;
+    pos[i*3]   = r * Math.sin(theta) * Math.cos(phi);
+    pos[i*3+1] = r * Math.sin(theta) * Math.sin(phi);
+    pos[i*3+2] = r * Math.cos(theta);
+    const c = 0.8 + Math.random() * 0.2;
+    col[i*3] = c; col[i*3+1] = c;
+    col[i*3+2] = Math.min(1, c + Math.random() * 0.3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color',    new THREE.BufferAttribute(col, 3));
+  scene.add(new THREE.Points(geo, new THREE.PointsMaterial({
+    size: 0.8, vertexColors: true, sizeAttenuation: true,
+    transparent: true, opacity: 0.88,
+  })));
+}
+
+/* ══════════════════════════════════════════════════
+   GRAB RING (neon torus, visible when grabbed)
+══════════════════════════════════════════════════ */
+let grabRingMat;
+function buildGrabRing() {
+  grabRingMat = new THREE.MeshBasicMaterial({
+    color: 0x818cf8, transparent: true, opacity: 0,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(R_EARTH * 1.06, 0.018, 8, 128), grabRingMat);
+  earthGroup.add(ring);
+
+  // Second ring tilted 90°
+  const ring2 = ring.clone();
+  ring2.rotation.x = Math.PI / 2;
+  earthGroup.add(ring2);
+  window._grabRings = [ring, ring2];
+}
+
+/* ══════════════════════════════════════════════════
+   ISS MARKER
+══════════════════════════════════════════════════ */
+let issDot, issGlow, issLat = 0, issLon = 0;
+function latLonToVec3(lat, lon, r) {
+  const phi   = (90 - lat) * Math.PI / 180;
+  const theta = (lon + 180) * Math.PI / 180;
+  return new THREE.Vector3(
+    -Math.sin(phi) * Math.cos(theta) * r,
+     Math.cos(phi) * r,
+     Math.sin(phi) * Math.sin(theta) * r,
+  );
+}
+
+function buildISSMarker() {
+  issDot = new THREE.Mesh(
+    new THREE.SphereGeometry(0.022, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0x22d3ee })
+  );
+  issGlow = new THREE.Mesh(
+    new THREE.SphereGeometry(0.06, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.2,
+      blending: THREE.AdditiveBlending, depthWrite: false })
+  );
+  earthGroup.add(issDot, issGlow);
+}
+
+async function fetchISS() {
+  try {
+    const d = await fetch('https://api.wheretheiss.at/v1/satellites/25544').then(r => r.json());
+    issLat = d.latitude; issLon = d.longitude;
+    const v = latLonToVec3(issLat, issLon, R_EARTH * 1.04);
+    issDot.position.copy(v); issGlow.position.copy(v);
+    document.getElementById('iss-val').textContent =
+      `${issLat.toFixed(1)}° ${issLon.toFixed(1)}°`;
+  } catch { document.getElementById('iss-val').textContent = 'offline'; }
+}
+setInterval(fetchISS, 6000);
+
+/* ══════════════════════════════════════════════════
+   COUNTRY BORDERS (TopoJSON inline decode)
+══════════════════════════════════════════════════ */
+async function loadBorders() {
+  try {
+    const world = await fetch('https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json').then(r => r.json());
+    const t  = world.transform;
+    const sc = t.scale, tr = t.translate;
+
+    function decodeArc(arc) {
+      let x = 0, y = 0;
+      return arc.map(([dx, dy]) => {
+        x += dx; y += dy;
+        return [x * sc[0] + tr[0], y * sc[1] + tr[1]];
+      });
+    }
+
+    const decoded = world.arcs.map(decodeArc);
+    function getArc(i) { return i < 0 ? [...decoded[~i]].reverse() : decoded[i]; }
+
+    const borderMat = new THREE.LineBasicMaterial({
+      color: 0xffffff, transparent: true, opacity: 0.15, depthWrite: false,
+    });
+    const borderGroup = new THREE.Group();
+
+    function processGeom(geom) {
+      const polys = geom.type === 'Polygon' ? [geom.arcs] : geom.arcs;
+      for (const poly of polys) {
+        for (const ring of poly) {
+          const pts = ring.flatMap(getArc)
+            .map(([lon, lat]) => latLonToVec3(lat, lon, R_EARTH * 1.001));
+          if (pts.length > 1) {
+            borderGroup.add(new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints(pts), borderMat
+            ));
+          }
+        }
+      }
+    }
+
+    for (const geom of world.objects.countries.geometries) processGeom(geom);
+    earthGroup.add(borderGroup);
+  } catch (e) { console.warn('Borders unavailable:', e.message); }
+}
+
+/* ══════════════════════════════════════════════════
+   LAT/LON FROM SCREEN CENTER (raycasting)
+══════════════════════════════════════════════════ */
+const raycaster = new THREE.Raycaster();
+const screenCtr = new THREE.Vector2(0, 0);
+let latDisplay = 0, lonDisplay = 0;
+
+function updateLatLon() {
+  if (!earthMat) return;
+  raycaster.setFromCamera(screenCtr, camera);
+  // Find first sphere with radius R_EARTH
+  const sphere = new THREE.Sphere(new THREE.Vector3(0,0,0).applyMatrix4(earthGroup.matrixWorld), R_EARTH);
+  const ray    = raycaster.ray;
+  const target = new THREE.Vector3();
+  if (ray.intersectSphere(sphere, target)) {
+    const local = earthGroup.worldToLocal(target.clone());
+    const lat = Math.asin(Math.max(-1, Math.min(1, local.y / R_EARTH))) * 180 / Math.PI;
+    let phi = Math.atan2(-local.x, local.z);
+    if (phi < 0) phi += 2 * Math.PI;
+    const lon = phi * 180 / Math.PI - 180;
+    latDisplay = lat; lonDisplay = lon;
+    document.getElementById('lat-val').textContent =
+      `${lat.toFixed(2)}° ${lat >= 0 ? 'N' : 'S'}`;
+    document.getElementById('lon-val').textContent =
+      `${Math.abs(lon).toFixed(2)}° ${lon >= 0 ? 'E' : 'W'}`;
+  }
+}
+
+/* ══════════════════════════════════════════════════
+   HAND GESTURE STATE
+══════════════════════════════════════════════════ */
+let gMode         = 'idle';   // 'idle' | 'grab' | 'zoom'
+let prevPinchPt   = null;
+let prevZoomDist  = null;
+let rotVelX = 0, rotVelY = 0;
+let zoomTarget    = ZOOM_INIT;
+let isGrabbing    = false;
+let firstHand     = false;
+
+/* ══════════════════════════════════════════════════
+   LANDMARK PROCESSING
+══════════════════════════════════════════════════ */
+const BANNER_MSGS = {
+  grab:     '🤏  GRAB — ROTATE EARTH',
+  'zoom-in':  '✌️  SPREAD — ZOOM IN',
+  'zoom-out': '✌️  PINCH — ZOOM OUT',
+  idle:     '🖐  OPEN PALM — RELEASED',
+};
+let prevBannerMode = '', bannerTimer = null;
+
+function showBanner(mode) {
+  if (mode === prevBannerMode) return;
+  prevBannerMode = mode;
+  const el = document.getElementById('banner');
+  clearTimeout(bannerTimer);
+  el.textContent = BANNER_MSGS[mode] || '';
+  el.classList.add('show');
+  bannerTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function processHand(lm) {
+  // Mirror x for selfie cam
+  const get = i => ({ x: 1 - lm[i].x, y: lm[i].y });
+
+  const th = get(4), ix = get(8), md = get(12);
+
+  // ── Pinch (thumb ↔ index distance) ──
+  const pinchDist = Math.hypot(th.x - ix.x, th.y - ix.y);
+  const pinched   = pinchDist < 0.082;
+
+  // ── Extended finger count (for open palm) ──
+  let ext = 0;
+  [[8,6],[12,10],[16,14],[20,18]].forEach(([tip,pip]) => {
+    if (lm[tip].y < lm[pip].y) ext++;
+  });
+  const openPalm = ext >= 4;
+
+  // ── Index + middle both extended (for zoom) ──
+  const ixExt = lm[8].y < lm[6].y;
+  const mdExt = lm[12].y < lm[10].y;
+  const twoFingerMode = ixExt && mdExt && !pinched;
+  const twoFingerDist = Math.hypot(ix.x - md.x, ix.y - md.y);
+
+  // ── State machine ──
+  if (pinched) {
+    const mid = { x: (th.x + ix.x) / 2, y: (th.y + ix.y) / 2 };
+    if (gMode === 'grab' && prevPinchPt) {
+      const dx = mid.x - prevPinchPt.x;
+      const dy = mid.y - prevPinchPt.y;
+      rotVelY = dx * 6;
+      rotVelX = dy * 6;
+      earthGroup.rotation.y += rotVelY;
+      earthGroup.rotation.x = Math.max(-1.4, Math.min(1.4, earthGroup.rotation.x + rotVelX));
+    }
+    prevPinchPt   = mid;
+    prevZoomDist  = null;
+    gMode         = 'grab';
+    isGrabbing    = true;
+    showBanner('grab');
+
+  } else if (openPalm) {
+    prevPinchPt   = null;
+    prevZoomDist  = null;
+    gMode         = 'idle';
+    isGrabbing    = false;
+    showBanner('idle');
+
+  } else if (twoFingerMode) {
+    prevPinchPt = null;
+    if (prevZoomDist !== null) {
+      const delta = twoFingerDist - prevZoomDist;
+      // spread fingers → zoom in (camera moves closer)
+      zoomTarget = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoomTarget - delta * 9));
+      showBanner(delta > 0.002 ? 'zoom-in' : delta < -0.002 ? 'zoom-out' : gMode);
+    }
+    prevZoomDist  = twoFingerDist;
+    gMode         = delta > 0 ? 'zoom-in' : 'zoom-out';
+    isGrabbing    = false;
+
+  } else {
+    // Transitional / finger moving
+    prevPinchPt   = null;
+    prevZoomDist  = null;
+    isGrabbing    = false;
+    gMode         = 'idle';
+  }
+
+  // ── HUD gesture indicators ──
+  document.querySelectorAll('.g-row').forEach(el => {
+    el.classList.toggle('active', el.dataset.g === gMode);
+  });
+
+  // ── Draw fingertip dots on hand-canvas ──
+  hctx.clearRect(0, 0, W, H);
+  const tips = [4, 8, 12, 16, 20];
+  tips.forEach(i => {
+    const fx = (1 - lm[i].x) * W;
+    const fy = lm[i].y * H;
+    const colors = { 4:'#f59e0b', 8:'#818cf8', 12:'#34d399', 16:'#f87171', 20:'#fb923c' };
+    hctx.beginPath();
+    hctx.arc(fx, fy, 5, 0, Math.PI*2);
+    hctx.fillStyle = colors[i];
+    hctx.shadowColor = colors[i];
+    hctx.shadowBlur  = 10;
+    hctx.fill();
+    hctx.shadowBlur  = 0;
+  });
+
+  // Draw pinch line (thumb↔index)
+  if (pinched) {
+    hctx.strokeStyle = 'rgba(129,140,248,.7)';
+    hctx.lineWidth   = 2;
+    hctx.setLineDash([4, 4]);
+    hctx.beginPath();
+    hctx.moveTo((1-lm[4].x)*W, lm[4].y*H);
+    hctx.lineTo((1-lm[8].x)*W, lm[8].y*H);
+    hctx.stroke();
+    hctx.setLineDash([]);
+  }
+}
+
+/* ══════════════════════════════════════════════════
+   MEDIAPIPE HANDS
+══════════════════════════════════════════════════ */
+const hands = new Hands({
+  locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: .72,
+  minTrackingConfidence:  .6,
+});
+hands.onResults(res => {
+  if (!firstHand) {
+    firstHand = true;
+    const ld = document.getElementById('loading');
+    ld.style.opacity = '0';
+    setTimeout(() => ld.style.display = 'none', 900);
+  }
+  if (res.multiHandLandmarks?.length) {
+    processHand(res.multiHandLandmarks[0]);
+  } else {
+    hctx.clearRect(0, 0, W, H);
+    isGrabbing    = false;
+    gMode         = 'idle';
+    prevPinchPt   = null;
+    prevZoomDist  = null;
+    document.querySelectorAll('.g-row').forEach(el => el.classList.remove('active'));
+  }
+});
+
+const camera_mp = new Camera(document.getElementById('video'), {
+  onFrame: async () => { await hands.send({ image: document.getElementById('video') }); },
+  width: 1280, height: 720,
+});
+camera_mp.start();
+
+/* ══════════════════════════════════════════════════
+   ANIMATION LOOP
+══════════════════════════════════════════════════ */
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+
+  // Cloud drift
+  if (window._cloudMesh) window._cloudMesh.rotation.y += dt * 0.004;
+
+  // ISS dot pulse
+  if (issGlow) {
+    issGlow.material.opacity = 0.15 + Math.sin(Date.now() * 0.003) * 0.12;
+  }
+
+  // Inertia when not grabbing
+  if (!isGrabbing) {
+    rotVelX *= 0.93;
+    rotVelY *= 0.93;
+    earthGroup.rotation.y += rotVelY;
+    earthGroup.rotation.x = Math.max(-1.4, Math.min(1.4, earthGroup.rotation.x + rotVelX));
+  }
+
+  // Smooth zoom
+  camera.position.z += (zoomTarget - camera.position.z) * 0.1;
+
+  // Grab glow (neon effect)
+  grabGlowVal += ((isGrabbing ? 1 : 0) - grabGlowVal) * 0.1;
+  if (earthMat) earthMat.uniforms.grabGlow.value = grabGlowVal;
+  if (window._atmoMat) window._atmoMat.uniforms.grabGlow.value = grabGlowVal;
+
+  // Grab rings
+  if (grabRingMat) {
+    const pulse = 0.5 + Math.sin(Date.now() * 0.006) * 0.3;
+    grabRingMat.opacity = grabGlowVal * 0.65 * pulse;
+    if (window._grabRings) {
+      window._grabRings.forEach(r => {
+        r.material.opacity = grabRingMat.opacity;
+        r.rotation.y += dt * 0.4 * grabGlowVal;
+      });
+    }
+  }
+
+  // Zoom bar UI
+  const zoomPct = 1 - (camera.position.z - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN);
+  document.getElementById('zoom-fill').style.height = `${Math.round(zoomPct * 100)}%`;
+
+  // Lat/lon update (every ~10 frames)
+  if (Math.random() < 0.1) updateLatLon();
+
+  renderer.render(scene, camera);
+}
+
+animate();
+</script>
+</body>
+</html>
